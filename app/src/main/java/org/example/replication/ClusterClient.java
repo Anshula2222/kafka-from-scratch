@@ -29,6 +29,8 @@ public class ClusterClient {
 
     public record BatchAck(long firstOffset, int count) {}
 
+    public record GroupAssignment(int generation, List<Integer> partitions) {}
+
     public static List<String> defaultBootstrapServers() {
         String raw = System.getProperty(
             "broker.bootstrap", "localhost:9092,localhost:9093,localhost:9094"
@@ -196,6 +198,169 @@ public class ClusterClient {
         });
     }
 
+    public static void commitOffset(
+            List<String> bootstrapServers,
+            String groupId,
+            String topic,
+            int partition,
+            long offset
+    ) throws IOException {
+        withLeaderRetry(bootstrapServers, leader -> {
+            try (
+                Socket socket = openSocket(leader);
+                DataOutputStream output = new DataOutputStream(socket.getOutputStream());
+                DataInputStream input = new DataInputStream(socket.getInputStream())
+            ) {
+                output.writeUTF("COMMIT_OFFSET");
+                output.writeUTF(groupId);
+                output.writeUTF(topic);
+                output.writeInt(partition);
+                output.writeLong(offset);
+                output.flush();
+
+                String response = input.readUTF();
+                if (isNotLeaderError(response)) {
+                    throw new NotLeaderException(response);
+                }
+                if (!"OFFSET_COMMITTED".equals(response)) {
+                    throw new IOException(response);
+                }
+                return null;
+            }
+        });
+    }
+
+    public static long fetchOffset(
+            List<String> bootstrapServers,
+            String groupId,
+            String topic,
+            int partition
+    ) throws IOException {
+        return withLeaderRetry(bootstrapServers, leader -> {
+            try (
+                Socket socket = openSocket(leader);
+                DataOutputStream output = new DataOutputStream(socket.getOutputStream());
+                DataInputStream input = new DataInputStream(socket.getInputStream())
+            ) {
+                output.writeUTF("FETCH_OFFSET");
+                output.writeUTF(groupId);
+                output.writeUTF(topic);
+                output.writeInt(partition);
+                output.flush();
+
+                String status = input.readUTF();
+                if (isNotLeaderError(status)) {
+                    throw new NotLeaderException(status);
+                }
+                if (!"OFFSET".equals(status)) {
+                    throw new IOException(status);
+                }
+                return input.readLong();
+            }
+        });
+    }
+
+    public static GroupAssignment joinGroup(
+            List<String> bootstrapServers,
+            String groupId,
+            String topic,
+            String memberId
+    ) throws IOException {
+        return withLeaderRetry(bootstrapServers, leader -> {
+            try (
+                Socket socket = openSocket(leader);
+                DataOutputStream output = new DataOutputStream(socket.getOutputStream());
+                DataInputStream input = new DataInputStream(socket.getInputStream())
+            ) {
+                output.writeUTF("JOIN_GROUP");
+                output.writeUTF(groupId);
+                output.writeUTF(topic);
+                output.writeUTF(memberId);
+                output.flush();
+
+                String status = input.readUTF();
+                if (isNotLeaderError(status)) {
+                    throw new NotLeaderException(status);
+                }
+                if (!"GROUP_JOINED".equals(status)) {
+                    throw new IOException(status);
+                }
+                int generation = input.readInt();
+                int count = input.readInt();
+                List<Integer> partitions = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    partitions.add(input.readInt());
+                }
+                return new GroupAssignment(generation, List.copyOf(partitions));
+            }
+        });
+    }
+
+    public static boolean groupHeartbeat(
+            List<String> bootstrapServers,
+            String groupId,
+            String topic,
+            String memberId,
+            int generation
+    ) throws IOException {
+        return withLeaderRetry(bootstrapServers, leader -> {
+            try (
+                Socket socket = openSocket(leader);
+                DataOutputStream output = new DataOutputStream(socket.getOutputStream());
+                DataInputStream input = new DataInputStream(socket.getInputStream())
+            ) {
+                output.writeUTF("GROUP_HEARTBEAT");
+                output.writeUTF(groupId);
+                output.writeUTF(topic);
+                output.writeUTF(memberId);
+                output.writeInt(generation);
+                output.flush();
+
+                String status = input.readUTF();
+                if (isNotLeaderError(status)) {
+                    throw new NotLeaderException(status);
+                }
+                if ("HEARTBEAT_OK".equals(status)) {
+                    return true;
+                }
+                if ("REBALANCE_REQUIRED".equals(status)) {
+                    return false;
+                }
+                throw new IOException(status);
+            }
+        });
+    }
+
+    public static void leaveGroup(
+            List<String> bootstrapServers,
+            String groupId,
+            String topic,
+            String memberId
+    ) throws IOException {
+        withLeaderRetry(bootstrapServers, leader -> {
+            try (
+                Socket socket = openSocket(leader);
+                DataOutputStream output = new DataOutputStream(socket.getOutputStream());
+                DataInputStream input = new DataInputStream(socket.getInputStream())
+            ) {
+                output.writeUTF("LEAVE_GROUP");
+                output.writeUTF(groupId);
+                output.writeUTF(topic);
+                output.writeUTF(memberId);
+                output.flush();
+
+                String status = input.readUTF();
+                if (isNotLeaderError(status)) {
+                    throw new NotLeaderException(status);
+                }
+                if (!"LEFT_GROUP".equals(status)) {
+                    throw new IOException(status);
+                }
+                return null;
+            }
+        });
+    }
+
     @FunctionalInterface
     private interface LeaderAction<T> {
         T execute(BrokerAddress leader) throws IOException;
@@ -232,7 +397,8 @@ public class ClusterClient {
     }
 
     private static boolean isNotLeaderError(String response) {
-        return "ERROR: Writes must go to the leader".equals(response);
+        return "ERROR: Writes must go to the leader".equals(response)
+            || "ERROR: Not leader".equals(response);
     }
 
     private static class NotLeaderException extends IOException {

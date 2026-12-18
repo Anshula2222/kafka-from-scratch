@@ -44,6 +44,8 @@ public class BrokerServer implements AutoCloseable {
     private final Map<String, Long> highWatermarks = new ConcurrentHashMap<>();
     private final CountDownLatch readyLatch = new CountDownLatch(1);
     private final Object electionLock = new Object();
+    private final OffsetStore offsetStore = new OffsetStore();
+    private final ConsumerGroupCoordinator groupCoordinator;
 
     private volatile boolean closed = false;
     private volatile ServerSocket serverSocket;
@@ -66,6 +68,9 @@ public class BrokerServer implements AutoCloseable {
 
     public BrokerServer(BrokerConfig config) {
         this.config = config;
+        this.groupCoordinator = new ConsumerGroupCoordinator(
+            config.getGroupSessionTimeoutMs()
+        );
         if (config.isElectionEnabled()) {
             this.role = Role.FOLLOWER;
         } else {
@@ -430,6 +435,11 @@ public class BrokerServer implements AutoCloseable {
             case "VOTE_REQUEST" -> handleVoteRequest(input, output, logManager);
             case "HEARTBEAT" -> handleHeartbeat(input, output);
             case "METADATA" -> handleMetadata(output);
+            case "COMMIT_OFFSET" -> handleCommitOffset(input, output, logManager);
+            case "FETCH_OFFSET" -> handleFetchOffset(input, output, logManager);
+            case "JOIN_GROUP" -> handleJoinGroup(input, output);
+            case "GROUP_HEARTBEAT" -> handleGroupHeartbeat(input, output);
+            case "LEAVE_GROUP" -> handleLeaveGroup(input, output);
             default -> output.writeUTF("ERROR: Unknown command");
         }
     }
@@ -518,6 +528,125 @@ public class BrokerServer implements AutoCloseable {
         } else {
             output.writeUTF("NO_LEADER");
         }
+    }
+
+    private void handleCommitOffset(
+            DataInputStream input,
+            DataOutputStream output,
+            LogManager logManager
+    ) throws IOException {
+
+        String groupId = input.readUTF();
+        String topic = input.readUTF();
+        int partition = input.readInt();
+        long offset = input.readLong();
+
+        if (!isCurrentlyLeader()) {
+            output.writeUTF("ERROR: Not leader");
+            return;
+        }
+
+        String encoded = OffsetStore.encodeRecord(groupId, topic, partition, offset);
+        appendAndReplicate(
+            OffsetStore.OFFSETS_TOPIC,
+            OffsetStore.OFFSETS_PARTITION,
+            List.of(encoded),
+            logManager
+        );
+        offsetStore.recordCommit(groupId, topic, partition, offset);
+
+        output.writeUTF("OFFSET_COMMITTED");
+    }
+
+    private void handleFetchOffset(
+            DataInputStream input,
+            DataOutputStream output,
+            LogManager logManager
+    ) throws IOException {
+
+        String groupId = input.readUTF();
+        String topic = input.readUTF();
+        int partition = input.readInt();
+
+        if (!isCurrentlyLeader()) {
+            output.writeUTF("ERROR: Not leader");
+            return;
+        }
+
+        CrashSafeLog offsetsLog = logManager.getLog(
+            OffsetStore.OFFSETS_TOPIC, OffsetStore.OFFSETS_PARTITION
+        );
+        long readableLimit = readableOffsetLimit(
+            OffsetStore.OFFSETS_TOPIC, OffsetStore.OFFSETS_PARTITION, offsetsLog
+        );
+        long committed = offsetStore.fetchOffset(
+            groupId, topic, partition, logManager, readableLimit
+        );
+
+        output.writeUTF("OFFSET");
+        output.writeLong(committed);
+    }
+
+    private void handleJoinGroup(
+            DataInputStream input,
+            DataOutputStream output
+    ) throws IOException {
+
+        String groupId = input.readUTF();
+        String topic = input.readUTF();
+        String memberId = input.readUTF();
+
+        if (!isCurrentlyLeader()) {
+            output.writeUTF("ERROR: Not leader");
+            return;
+        }
+
+        ConsumerGroupCoordinator.JoinResult result =
+            groupCoordinator.join(groupId, topic, memberId);
+
+        output.writeUTF("GROUP_JOINED");
+        output.writeInt(result.generation());
+        output.writeInt(result.partitions().size());
+        for (int partition : result.partitions()) {
+            output.writeInt(partition);
+        }
+    }
+
+    private void handleGroupHeartbeat(
+            DataInputStream input,
+            DataOutputStream output
+    ) throws IOException {
+
+        String groupId = input.readUTF();
+        String topic = input.readUTF();
+        String memberId = input.readUTF();
+        int generation = input.readInt();
+
+        if (!isCurrentlyLeader()) {
+            output.writeUTF("ERROR: Not leader");
+            return;
+        }
+
+        boolean ok = groupCoordinator.heartbeat(groupId, topic, memberId, generation);
+        output.writeUTF(ok ? "HEARTBEAT_OK" : "REBALANCE_REQUIRED");
+    }
+
+    private void handleLeaveGroup(
+            DataInputStream input,
+            DataOutputStream output
+    ) throws IOException {
+
+        String groupId = input.readUTF();
+        String topic = input.readUTF();
+        String memberId = input.readUTF();
+
+        if (!isCurrentlyLeader()) {
+            output.writeUTF("ERROR: Not leader");
+            return;
+        }
+
+        groupCoordinator.leave(groupId, topic, memberId);
+        output.writeUTF("LEFT_GROUP");
     }
 
     private long appendAndReplicate(

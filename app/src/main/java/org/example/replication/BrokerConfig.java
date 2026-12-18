@@ -20,6 +20,11 @@ public class BrokerConfig {
         "data-v2/broker-" + BROKER_ID
     );
 
+    public static final long GROUP_SESSION_TIMEOUT_MS = Long.getLong(
+        "broker.groupSessionTimeoutMs",
+        5000L
+    );
+
     private final int brokerId;
     private final String host;
     private final int port;
@@ -28,6 +33,7 @@ public class BrokerConfig {
     private final List<ClusterPeer> peers;
     private final boolean electionEnabled;
     private final String dataDir;
+    private final long groupSessionTimeoutMs;
 
     public BrokerConfig(
             int brokerId,
@@ -36,7 +42,10 @@ public class BrokerConfig {
             List<String> followers,
             String dataDir
     ) {
-        this(brokerId, "localhost", port, leaderId, followers, List.of(), false, dataDir);
+        this(
+            brokerId, "localhost", port, leaderId,
+            followers, List.of(), false, dataDir, GROUP_SESSION_TIMEOUT_MS
+        );
     }
 
     private BrokerConfig(
@@ -47,7 +56,8 @@ public class BrokerConfig {
             List<String> followers,
             List<ClusterPeer> peers,
             boolean electionEnabled,
-            String dataDir
+            String dataDir,
+            long groupSessionTimeoutMs
     ) {
         this.brokerId = brokerId;
         this.host = host;
@@ -57,6 +67,7 @@ public class BrokerConfig {
         this.peers = List.copyOf(peers);
         this.electionEnabled = electionEnabled;
         this.dataDir = dataDir;
+        this.groupSessionTimeoutMs = groupSessionTimeoutMs;
     }
 
     public static BrokerConfig withElection(
@@ -78,7 +89,15 @@ public class BrokerConfig {
             followerAddresses,
             peers,
             true,
-            dataDir
+            dataDir,
+            GROUP_SESSION_TIMEOUT_MS
+        );
+    }
+
+    public BrokerConfig withGroupSessionTimeoutMs(long timeoutMs) {
+        return new BrokerConfig(
+            brokerId, host, port, leaderId, followers,
+            peers, electionEnabled, dataDir, timeoutMs
         );
     }
 
@@ -131,6 +150,10 @@ public class BrokerConfig {
 
     public String getDataDir() {
         return dataDir;
+    }
+
+    public long getGroupSessionTimeoutMs() {
+        return groupSessionTimeoutMs;
     }
 
     public boolean isLeaderBroker() {
