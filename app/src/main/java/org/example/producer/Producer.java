@@ -1,10 +1,8 @@
-
 package org.example.producer;
 
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
+import org.example.replication.ClusterClient;
+
 import java.io.IOException;
-import java.net.Socket;
 
 public class Producer {
 
@@ -23,23 +21,12 @@ public class Producer {
             " ", java.util.Arrays.copyOfRange(args, 2, args.length)
         );
 
-        try (
-            Socket socket = new Socket("localhost", 9092);
-            DataOutputStream output = new DataOutputStream(
-                socket.getOutputStream()
-            );
-            DataInputStream input = new DataInputStream(
-                socket.getInputStream()
-            )
-        ) {
-
-            output.writeUTF("PRODUCE");
-            output.writeUTF(topic);
-            output.writeInt(partition);
-            output.writeUTF(message);
-            output.flush();
-
-            System.out.println(input.readUTF());
-        }
+        String response = ClusterClient.produce(
+            ClusterClient.defaultBootstrapServers(),
+            topic,
+            partition,
+            message
+        );
+        System.out.println(response);
     }
 }

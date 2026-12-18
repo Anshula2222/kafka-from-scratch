@@ -287,15 +287,94 @@ public class CrashSafeLog implements AutoCloseable {
         }
     }
 
+    public synchronized int crcAt(long offset) throws IOException {
+        String message = read(offset);
+        if (message == null) {
+            throw new IOException("No message at offset " + offset);
+        }
+        CRC32 crc = new CRC32();
+        crc.update(message.getBytes(StandardCharsets.UTF_8));
+        return (int) crc.getValue();
+    }
+
     public synchronized void appendReplica(
             long expectedOffset,
             String message
     ) throws IOException {
-        appendReplicaBatch(expectedOffset, List.of(message));
+        appendReplicaBatch(expectedOffset, 0, false, List.of(message));
+    }
+
+    public synchronized void truncateFrom(long targetOffset) throws IOException {
+        if (targetOffset < 0) {
+            throw new IllegalArgumentException("Negative targetOffset");
+        }
+        if (targetOffset >= nextOffset) {
+            return;
+        }
+
+        long cutPosition = 0;
+        List<String> preservedPrefix = List.of();
+
+        file.seek(0);
+        while (file.getFilePointer() < file.length()) {
+            long batchPosition = file.getFilePointer();
+            int magic = file.readInt();
+            if (magic != MAGIC) {
+                throw new IOException("Invalid batch header during truncate");
+            }
+            long firstOffset = file.readLong();
+            int count = file.readInt();
+
+            if (firstOffset + count <= targetOffset) {
+                for (int i = 0; i < count; i++) {
+                    int length = file.readInt();
+                    file.readInt();
+                    file.seek(file.getFilePointer() + length);
+                }
+                file.readInt(); // commit marker
+                cutPosition = file.getFilePointer();
+                continue;
+            }
+
+            cutPosition = batchPosition;
+            if (firstOffset < targetOffset) {
+                int keepCount = (int) (targetOffset - firstOffset);
+                List<String> prefix = new ArrayList<>(keepCount);
+                for (int i = 0; i < keepCount; i++) {
+                    int length = file.readInt();
+                    file.readInt();
+                    byte[] payload = new byte[length];
+                    file.readFully(payload);
+                    prefix.add(new String(payload, StandardCharsets.UTF_8));
+                }
+                preservedPrefix = prefix;
+            }
+            break;
+        }
+
+        file.setLength(cutPosition);
+        file.getFD().sync();
+
+        long baseOffset = targetOffset - preservedPrefix.size();
+        nextOffset = baseOffset;
+        rebuildIndex();
+
+        if (!preservedPrefix.isEmpty()) {
+            appendBatch(preservedPrefix);
+        }
     }
 
     public synchronized void appendReplicaBatch(
             long expectedFirstOffset,
+            List<String> messages
+    ) throws IOException {
+        appendReplicaBatch(expectedFirstOffset, 0, false, messages);
+    }
+
+    public synchronized void appendReplicaBatch(
+            long expectedFirstOffset,
+            int expectedPrevCrc,
+            boolean hasPrevCrc,
             List<String> messages
     ) throws IOException {
 
@@ -304,14 +383,36 @@ public class CrashSafeLog implements AutoCloseable {
             throw new IllegalArgumentException("Invalid replica batch");
         }
 
+        if (expectedFirstOffset > nextOffset) {
+            throw new ReplicaGapException(nextOffset, expectedFirstOffset);
+        }
+
+        if (hasPrevCrc && expectedFirstOffset > 0) {
+            int actualPrevCrc = crcAt(expectedFirstOffset - 1);
+            if (actualPrevCrc != expectedPrevCrc) {
+                truncateFrom(expectedFirstOffset - 1);
+                throw new ReplicaGapException(
+                    expectedFirstOffset - 1, expectedFirstOffset
+                );
+            }
+        }
+
+        if (expectedFirstOffset < nextOffset) {
+            int overlapCount = (int) Math.min(
+                messages.size(),
+                nextOffset - expectedFirstOffset
+            );
+            List<String> existing = readBatch(expectedFirstOffset, overlapCount);
+            if (!existing.equals(messages.subList(0, overlapCount))) {
+                // Reconcile divergent uncommitted tail from a prior leader.
+                truncateFrom(expectedFirstOffset);
+            }
+        }
+
         long batchEnd = expectedFirstOffset + messages.size();
         if (batchEnd <= nextOffset) {
             // Idempotent retry: all offsets in this batch are already persisted.
             return;
-        }
-
-        if (expectedFirstOffset > nextOffset) {
-            throw new ReplicaGapException(nextOffset, expectedFirstOffset);
         }
 
         int skip = (int) (nextOffset - expectedFirstOffset);

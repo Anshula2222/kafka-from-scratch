@@ -75,4 +75,25 @@ public class CrashSafeLogTest {
             assertEquals(6, gap.getReceivedOffset());
         }
     }
+
+    @Test
+    void reconcilesDivergentReplicaTailAndPreservesBatchPrefix() throws Exception {
+        Path path = tempDir.resolve("truncate.log");
+
+        try (CrashSafeLog log = new CrashSafeLog(path)) {
+            assertEquals(0, log.appendBatch(List.of("a", "b", "c-old")));
+            assertEquals(3, log.getNextOffset());
+
+            // Overwriting from offset 1 with a different value at offset 2
+            // must truncate the divergent tail while keeping "a" and "b".
+            log.appendReplicaBatch(1, List.of("b", "c-new"));
+            assertEquals(3, log.getNextOffset());
+            assertEquals(List.of("a", "b", "c-new"), log.readBatch(0, 10));
+        }
+
+        try (CrashSafeLog reopened = new CrashSafeLog(path)) {
+            assertEquals(3, reopened.getNextOffset());
+            assertEquals(List.of("a", "b", "c-new"), reopened.readBatch(0, 10));
+        }
+    }
 }

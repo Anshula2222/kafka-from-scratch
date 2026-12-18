@@ -1,10 +1,9 @@
-
 package org.example.consumer;
 
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
+import org.example.replication.ClusterClient;
+
 import java.io.IOException;
-import java.net.Socket;
+import java.util.List;
 
 public class BatchConsumer {
 
@@ -23,39 +22,23 @@ public class BatchConsumer {
         long startOffset = Long.parseLong(args[2]);
         int maxMessages = Integer.parseInt(args[3]);
 
-        try (
-            Socket socket = new Socket("localhost", 9092);
-            DataOutputStream output =
-                new DataOutputStream(socket.getOutputStream());
-            DataInputStream input =
-                new DataInputStream(socket.getInputStream())
-        ) {
+        try {
+            List<String> messages = ClusterClient.fetchBatch(
+                ClusterClient.defaultBootstrapServers(),
+                topic,
+                partition,
+                startOffset,
+                maxMessages
+            );
 
-            output.writeUTF("FETCH_BATCH");
-            output.writeUTF(topic);
-            output.writeInt(partition);
-            output.writeLong(startOffset);
-            output.writeInt(maxMessages);
-            output.flush();
-
-            String response = input.readUTF();
-
-            if (response.equals("BATCH")) {
-
-                int count = input.readInt();
-
-                for (int i = 0; i < count; i++) {
-                    String message = input.readUTF();
-
-                    System.out.println(
-                        "Offset " + (startOffset + i) +
-                        ": " + message
-                    );
-                }
-
-            } else {
-                System.out.println(response);
+            for (int i = 0; i < messages.size(); i++) {
+                System.out.println(
+                    "Offset " + (startOffset + i) +
+                    ": " + messages.get(i)
+                );
             }
+        } catch (IOException e) {
+            System.out.println(e.getMessage());
         }
     }
 }

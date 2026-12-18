@@ -9,6 +9,8 @@ public class BrokerConfig {
 
     public static final int PORT = Integer.getInteger("broker.port", 9092);
 
+    public static final String HOST = System.getProperty("broker.host", "localhost");
+
     public static final List<String> FOLLOWERS = parseFollowers(
         System.getProperty("broker.followers", "localhost:9093,localhost:9094")
     );
@@ -19,9 +21,12 @@ public class BrokerConfig {
     );
 
     private final int brokerId;
+    private final String host;
     private final int port;
     private final int leaderId;
     private final List<String> followers;
+    private final List<ClusterPeer> peers;
+    private final boolean electionEnabled;
     private final String dataDir;
 
     public BrokerConfig(
@@ -31,14 +36,58 @@ public class BrokerConfig {
             List<String> followers,
             String dataDir
     ) {
+        this(brokerId, "localhost", port, leaderId, followers, List.of(), false, dataDir);
+    }
+
+    private BrokerConfig(
+            int brokerId,
+            String host,
+            int port,
+            int leaderId,
+            List<String> followers,
+            List<ClusterPeer> peers,
+            boolean electionEnabled,
+            String dataDir
+    ) {
         this.brokerId = brokerId;
+        this.host = host;
         this.port = port;
         this.leaderId = leaderId;
         this.followers = List.copyOf(followers);
+        this.peers = List.copyOf(peers);
+        this.electionEnabled = electionEnabled;
         this.dataDir = dataDir;
     }
 
+    public static BrokerConfig withElection(
+            int brokerId,
+            String host,
+            int port,
+            List<ClusterPeer> peers,
+            String dataDir
+    ) {
+        List<String> followerAddresses = peers.stream()
+            .filter(p -> p.brokerId() != brokerId)
+            .map(ClusterPeer::address)
+            .toList();
+        return new BrokerConfig(
+            brokerId,
+            host,
+            port,
+            -1,
+            followerAddresses,
+            peers,
+            true,
+            dataDir
+        );
+    }
+
     public static BrokerConfig fromSystemProperties() {
+        String rawPeers = System.getProperty("broker.peers", "");
+        if (!rawPeers.isBlank()) {
+            List<ClusterPeer> peers = parsePeers(rawPeers);
+            return withElection(BROKER_ID, HOST, PORT, peers, DATA_DIR);
+        }
         return new BrokerConfig(
             BROKER_ID,
             PORT,
@@ -56,6 +105,10 @@ public class BrokerConfig {
         return brokerId;
     }
 
+    public String getHost() {
+        return host;
+    }
+
     public int getPort() {
         return port;
     }
@@ -66,6 +119,14 @@ public class BrokerConfig {
 
     public List<String> getFollowers() {
         return followers;
+    }
+
+    public List<ClusterPeer> getPeers() {
+        return peers;
+    }
+
+    public boolean isElectionEnabled() {
+        return electionEnabled;
     }
 
     public String getDataDir() {
@@ -87,6 +148,14 @@ public class BrokerConfig {
         return Arrays.stream(raw.split(","))
             .map(String::trim)
             .filter(s -> !s.isEmpty())
+            .toList();
+    }
+
+    private static List<ClusterPeer> parsePeers(String raw) {
+        return Arrays.stream(raw.split(","))
+            .map(String::trim)
+            .filter(s -> !s.isEmpty())
+            .map(ClusterPeer::parse)
             .toList();
     }
 }

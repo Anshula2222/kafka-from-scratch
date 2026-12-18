@@ -1,10 +1,10 @@
-
 package org.example.producer;
 
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
+import org.example.replication.ClusterClient;
+
 import java.io.IOException;
-import java.net.Socket;
+import java.util.ArrayList;
+import java.util.List;
 
 public class BatchProducer {
 
@@ -27,40 +27,26 @@ public class BatchProducer {
             );
         }
 
-        try (
-            Socket socket = new Socket("localhost", 9092);
-            DataOutputStream output =
-                new DataOutputStream(socket.getOutputStream());
-            DataInputStream input =
-                new DataInputStream(socket.getInputStream())
-        ) {
+        List<String> messages = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            messages.add("Batch message " + i);
+        }
 
-            output.writeUTF("PRODUCE_BATCH");
-            output.writeUTF(topic);
-            output.writeInt(partition);
-            output.writeInt(count);
-
-            for (int i = 0; i < count; i++) {
-                output.writeUTF("Batch message " + i);
-            }
-
-            output.flush();
-
-            String response = input.readUTF();
-
-            if (response.equals("ACK_BATCH")) {
-                long firstOffset = input.readLong();
-                int written = input.readInt();
-
-                System.out.println(
-                    "Stored " + written +
-                    " messages at offsets " +
-                    firstOffset + " to " +
-                    (firstOffset + written - 1)
-                );
-            } else {
-                System.out.println(response);
-            }
+        try {
+            ClusterClient.BatchAck ack = ClusterClient.produceBatch(
+                ClusterClient.defaultBootstrapServers(),
+                topic,
+                partition,
+                messages
+            );
+            System.out.println(
+                "Stored " + ack.count() +
+                " messages at offsets " +
+                ack.firstOffset() + " to " +
+                (ack.firstOffset() + ack.count() - 1)
+            );
+        } catch (IOException e) {
+            System.out.println(e.getMessage());
         }
     }
 }
