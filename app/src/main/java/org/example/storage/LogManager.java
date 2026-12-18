@@ -1,4 +1,3 @@
-
 package org.example.storage;
 
 import java.io.IOException;
@@ -8,7 +7,16 @@ import java.util.Map;
 
 public class LogManager implements AutoCloseable {
 
+    private final Path baseDir;
     private final Map<String, CrashSafeLog> logs = new HashMap<>();
+
+    public LogManager() {
+        this(Path.of("data-v2"));
+    }
+
+    public LogManager(Path baseDir) {
+        this.baseDir = baseDir;
+    }
 
     public synchronized CrashSafeLog getLog(
             String topic, int partition) throws IOException {
@@ -24,9 +32,8 @@ public class LogManager implements AutoCloseable {
         String key = topic + "-" + partition;
 
         if (!logs.containsKey(key)) {
-            Path path = Path.of(
-                "data-v2", topic, "partition-" + partition + ".log"
-            );
+            Path path = baseDir.resolve(topic)
+                .resolve("partition-" + partition + ".log");
 
             logs.put(key, new CrashSafeLog(path));
             System.out.println("Opened crash-safe log: " + path);

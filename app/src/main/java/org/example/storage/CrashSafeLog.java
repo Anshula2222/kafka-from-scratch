@@ -263,4 +263,67 @@ public class CrashSafeLog implements AutoCloseable {
     public synchronized void close() throws IOException {
         file.close();
     }
+
+
+    public static class ReplicaGapException extends IOException {
+        private final long expectedOffset;
+        private final long receivedOffset;
+
+        public ReplicaGapException(long expectedOffset, long receivedOffset) {
+            super(
+                "Replication gap. Expected " + expectedOffset +
+                " but received " + receivedOffset
+            );
+            this.expectedOffset = expectedOffset;
+            this.receivedOffset = receivedOffset;
+        }
+
+        public long getExpectedOffset() {
+            return expectedOffset;
+        }
+
+        public long getReceivedOffset() {
+            return receivedOffset;
+        }
+    }
+
+    public synchronized void appendReplica(
+            long expectedOffset,
+            String message
+    ) throws IOException {
+        appendReplicaBatch(expectedOffset, List.of(message));
+    }
+
+    public synchronized void appendReplicaBatch(
+            long expectedFirstOffset,
+            List<String> messages
+    ) throws IOException {
+
+        if (expectedFirstOffset < 0 || messages == null
+                || messages.isEmpty() || messages.size() > MAX_BATCH_SIZE) {
+            throw new IllegalArgumentException("Invalid replica batch");
+        }
+
+        long batchEnd = expectedFirstOffset + messages.size();
+        if (batchEnd <= nextOffset) {
+            // Idempotent retry: all offsets in this batch are already persisted.
+            return;
+        }
+
+        if (expectedFirstOffset > nextOffset) {
+            throw new ReplicaGapException(nextOffset, expectedFirstOffset);
+        }
+
+        int skip = (int) (nextOffset - expectedFirstOffset);
+        List<String> toAppend = skip == 0
+            ? messages
+            : messages.subList(skip, messages.size());
+
+        long expectedAppendOffset = nextOffset;
+        long actualOffset = appendBatch(toAppend);
+
+        if (actualOffset != expectedAppendOffset) {
+            throw new IOException("Replica offset mismatch");
+        }
+    }
 }

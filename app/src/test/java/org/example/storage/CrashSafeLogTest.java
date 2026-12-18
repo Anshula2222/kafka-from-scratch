@@ -6,8 +6,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.RandomAccessFile;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class CrashSafeLogTest {
 
@@ -44,6 +46,33 @@ public class CrashSafeLogTest {
         // Verify that recovery remains stable.
         try (CrashSafeLog reopened = new CrashSafeLog(path)) {
             assertEquals(3, reopened.getNextOffset());
+        }
+    }
+
+    @Test
+    void appendReplicaBatchHandlesIdempotencyPartialOverlapAndGaps() throws Exception {
+        Path path = tempDir.resolve("replica.log");
+
+        try (CrashSafeLog log = new CrashSafeLog(path)) {
+            log.appendReplicaBatch(0, List.of("m0", "m1"));
+            assertEquals(2, log.getNextOffset());
+
+            // Full duplicate retry is a no-op.
+            log.appendReplicaBatch(0, List.of("m0", "m1"));
+            assertEquals(2, log.getNextOffset());
+
+            // Partial overlap appends only missing suffix.
+            log.appendReplicaBatch(1, List.of("m1", "m2", "m3"));
+            assertEquals(4, log.getNextOffset());
+            assertEquals(List.of("m0", "m1", "m2", "m3"), log.readBatch(0, 10));
+
+            // Gap throws ReplicaGapException with expected offset.
+            CrashSafeLog.ReplicaGapException gap = assertThrows(
+                CrashSafeLog.ReplicaGapException.class,
+                () -> log.appendReplicaBatch(6, List.of("m6"))
+            );
+            assertEquals(4, gap.getExpectedOffset());
+            assertEquals(6, gap.getReceivedOffset());
         }
     }
 }
